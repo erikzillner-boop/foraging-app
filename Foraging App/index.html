@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PNW Mushroom Forager</title>
+
+  <!-- Leaflet map library (no install needed — loaded from CDN) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: Georgia, serif;
+      background: #1a1f1a;
+      color: #d4c9a8;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    header {
+      background: #2a3528;
+      padding: 12px 20px;
+      border-bottom: 2px solid #4a6741;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    header h1 {
+      font-size: 1.2rem;
+      color: #a8c5a0;
+      white-space: nowrap;
+    }
+
+    .controls {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    select, input[type="number"], button {
+      background: #1a1f1a;
+      border: 1px solid #4a6741;
+      color: #d4c9a8;
+      padding: 6px 10px;
+      border-radius: 4px;
+      font-size: 0.9rem;
+      cursor: pointer;
+    }
+
+    button {
+      background: #4a6741;
+      font-weight: bold;
+      transition: background 0.2s;
+    }
+
+    button:hover { background: #5a7d50; }
+    button:disabled { background: #333; color: #666; cursor: default; }
+
+    #status {
+      font-size: 0.8rem;
+      color: #8aaa80;
+      margin-left: auto;
+      white-space: nowrap;
+    }
+
+    #map {
+      flex: 1;
+    }
+
+    /* Popup styling */
+    .leaflet-popup-content-wrapper {
+      background: #2a3528;
+      color: #d4c9a8;
+      border: 1px solid #4a6741;
+    }
+    .leaflet-popup-tip { background: #2a3528; }
+
+    .popup-title {
+      font-weight: bold;
+      font-size: 1rem;
+      color: #a8c5a0;
+      margin-bottom: 4px;
+    }
+    .popup-detail {
+      font-size: 0.82rem;
+      line-height: 1.6;
+      color: #c0b890;
+    }
+    .popup-link {
+      display: inline-block;
+      margin-top: 6px;
+      font-size: 0.8rem;
+      color: #7ab87a;
+    }
+    .popup-img {
+      width: 100%;
+      max-width: 200px;
+      border-radius: 4px;
+      margin-top: 6px;
+    }
+    .quality-badge {
+      display: inline-block;
+      font-size: 0.7rem;
+      padding: 1px 6px;
+      border-radius: 3px;
+      margin-left: 4px;
+      vertical-align: middle;
+    }
+    .quality-research { background: #3a6a3a; color: #a8e0a8; }
+    .quality-needs_id  { background: #6a5a1a; color: #e0d080; }
+    .quality-casual    { background: #4a3030; color: #d09090; }
+
+    .rain-toggle-label {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 0.85rem;
+      cursor: pointer;
+      user-select: none;
+      padding: 6px 10px;
+      border: 1px solid #4a6741;
+      border-radius: 4px;
+    }
+    .rain-toggle-label input { cursor: pointer; accent-color: #5b9bd5; }
+
+    .rain-chart {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid #3a4a38;
+      font-size: 0.75rem;
+      color: #8aaa80;
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>🍄 PNW Mushroom Forager</h1>
+  <div class="controls">
+
+    <select id="speciesSelect">
+      <option value="47170">All Fungi</option>
+      <option value="47348">Chanterelle (Cantharellus)</option>
+      <option value="56830">Morel (Morchella)</option>
+      <option value="62486">Matsutake (Tricholoma matsutake)</option>
+      <option value="48701">King Bolete / Porcini</option>
+      <option value="48494">Oyster Mushroom</option>
+      <option value="48215">Lobster Mushroom</option>
+      <option value="48431">Chicken of the Woods</option>
+      <option value="53714">Hen of the Woods (Maitake)</option>
+    </select>
+
+    <label style="font-size:0.85rem;">Past
+      <input id="daysBack" type="number" value="30" min="1" max="365" style="width:55px;" />
+      days
+    </label>
+
+    <label style="font-size:0.85rem;">Elevation
+      <input id="elevMin" type="number" value="0"    min="0" max="15000" style="width:80px;" />–
+      <input id="elevMax" type="number" value="6500" min="0" max="15000" style="width:80px;" />ft
+    </label>
+
+    <button id="fetchBtn" onclick="fetchSightings()">Search</button>
+
+    <label class="rain-toggle-label">
+      <input type="checkbox" id="rainToggle" /> Rain radar
+    </label>
+  </div>
+  <span id="status">Ready</span>
+</header>
+
+<div id="map"></div>
+
+<script>
+  // ── Map setup ───────────────────────────────────────────────────────────────
+  // Center on roughly mid-PNW (central Washington)
+  const map = L.map('map').setView([47.5, -121.5], 7);
+
+  // Base tile layer (OpenStreetMap — free, no API key needed)
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+    maxZoom: 18,
+  }).addTo(map);
+
+  // We'll store current markers so we can clear them before each new search
+  let markerLayer = L.layerGroup().addTo(map);
+
+  // ── iNaturalist API fetch ───────────────────────────────────────────────────
+  async function fetchSightings() {
+    const btn = document.getElementById('fetchBtn');
+    const status = document.getElementById('status');
+    const taxonId = document.getElementById('speciesSelect').value;
+    const daysBack = parseInt(document.getElementById('daysBack').value) || 30;
+
+    // Build date range: today back N days
+    const today = new Date();
+    const past  = new Date(today);
+    past.setDate(today.getDate() - daysBack);
+    const fmt = d => d.toISOString().slice(0, 10); // "YYYY-MM-DD"
+
+    btn.disabled = true;
+    status.textContent = 'Fetching…';
+    markerLayer.clearLayers();
+
+    // iNaturalist API v1 — no API key required for read access
+    // Bounding box comes from the current map viewport so Search = "search here"
+    const vp = map.getBounds();
+    const params = new URLSearchParams({
+      taxon_id:      taxonId,
+      d1:            fmt(past),
+      d2:            fmt(today),
+      nelat:  vp.getNorth(),
+      nelng:  vp.getEast(),
+      swlat:  vp.getSouth(),
+      swlng:  vp.getWest(),
+      per_page:      '200',
+      order_by:      'observed_on',
+      photos:        'true',   // only obs with photos (better quality)
+    });
+
+    const url = `https://api.inaturalist.org/v1/observations?${params}`;
+
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const obs = data.results;
+
+      if (obs.length === 0) {
+        status.textContent = 'No sightings found — try a wider date range.';
+        btn.disabled = false;
+        return;
+      }
+
+      // Fetch real ground elevation for every observation (Open-Topo Data)
+      status.textContent = `Fetching elevations for ${obs.length} sightings…`;
+      await fetchElevations(obs);
+
+      // Filter by user-selected elevation range
+      const elevMinFt = parseInt(document.getElementById('elevMin').value) || 0;
+      const elevMaxFt = parseInt(document.getElementById('elevMax').value) || 6500;
+      // Open-Meteo returns metres — convert ft → m for comparison
+      const elevMinM = elevMinFt * 0.3048;
+      const elevMaxM = elevMaxFt * 0.3048;
+      const filtered = obs.filter(o =>
+        o._elevation == null || (o._elevation >= elevMinM && o._elevation <= elevMaxM)
+      );
+
+      if (filtered.length === 0) {
+        status.textContent = `No sightings between ${elevMinFt.toLocaleString()}–${elevMaxFt.toLocaleString()} ft — try widening the range.`;
+        btn.disabled = false;
+        return;
+      }
+
+      filtered.forEach(addMarker);
+      status.textContent =
+        `${filtered.length} of ${obs.length} sightings shown (${elevMinFt.toLocaleString()}–${elevMaxFt.toLocaleString()} ft)`;
+
+    } catch (err) {
+      status.textContent = `Error: ${err.message}`;
+      console.error(err);
+    }
+
+    btn.disabled = false;
+  }
+
+  // ── Build a map marker for one iNaturalist observation ─────────────────────
+  function addMarker(obs) {
+    if (!obs.geojson) return; // skip obs with hidden coordinates
+
+    const [lng, lat] = obs.geojson.coordinates;
+    const species    = obs.taxon?.preferred_common_name || obs.taxon?.name || 'Unknown';
+    const sciName    = obs.taxon?.name || '';
+    const date       = obs.observed_on || 'date unknown';
+    const user       = obs.user?.login || 'unknown';
+    const quality    = obs.quality_grade || 'casual';
+    const photoUrl   = obs.photos?.[0]?.url?.replace('square', 'small');
+    const inatUrl    = `https://www.inaturalist.org/observations/${obs.id}`;
+
+    const qualityLabel = {
+      research: 'Research Grade',
+      needs_id: 'Needs ID',
+      casual:   'Casual',
+    }[quality] || quality;
+
+    const elevStr = obs._elevation != null
+      ? `⛰ ${Math.round(obs._elevation * 3.28084).toLocaleString()} ft elevation<br/>`
+      : '';
+
+    const imgHtml = photoUrl
+      ? `<img class="popup-img" src="${photoUrl}" alt="${species}" />`
+      : '';
+
+    const popup = `
+      <div class="popup-title">
+        ${species}
+        <span class="quality-badge quality-${quality}">${qualityLabel}</span>
+      </div>
+      <div class="popup-detail">
+        <em>${sciName}</em><br/>
+        📅 ${date}<br/>
+        👤 ${user}<br/>
+        ${elevStr}
+      </div>
+      ${imgHtml}
+      <a class="popup-link" href="${inatUrl}" target="_blank">View on iNaturalist ↗</a>
+      <div class="rain-chart">Loading rainfall…</div>
+    `;
+
+    // Color the pin by quality grade
+    const color = { research: '#5aaa5a', needs_id: '#c8a030', casual: '#aa5050' }[quality] || '#888';
+    const icon = L.divIcon({
+      className: '',
+      html: `<div style="
+        width:12px; height:12px;
+        background:${color};
+        border:2px solid #fff;
+        border-radius:50%;
+        box-shadow:0 0 4px rgba(0,0,0,0.6);
+      "></div>`,
+      iconSize: [12, 12],
+      iconAnchor: [6, 6],
+    });
+
+    L.marker([lat, lng], { icon })
+      .bindPopup(popup, { maxWidth: 240 })
+      .addTo(markerLayer);
+  }
+
+  // ── Open-Meteo elevation batch fetch ───────────────────────────────────────
+  // Attaches ._elevation (metres) to each obs. Sends up to 100 coords per call.
+  async function fetchElevations(obs) {
+    const withCoords = obs.filter(o => o.geojson);
+    const BATCH = 100;
+
+    for (let i = 0; i < withCoords.length; i += BATCH) {
+      const chunk = withCoords.slice(i, i + BATCH);
+      const lats = chunk.map(o => o.geojson.coordinates[1]).join(',');
+      const lngs = chunk.map(o => o.geojson.coordinates[0]).join(',');
+
+      try {
+        const res  = await fetch(
+          `https://api.open-meteo.com/v1/elevation?latitude=${lats}&longitude=${lngs}`
+        );
+        const data = await res.json();
+        chunk.forEach((o, j) => {
+          o._elevation = data.elevation?.[j] ?? null;
+        });
+      } catch {
+        chunk.forEach(o => { o._elevation = null; });
+      }
+    }
+  }
+
+  // ── RainViewer radar overlay ────────────────────────────────────────────────
+  let rainLayer = null;
+
+  async function toggleRainOverlay(enabled) {
+    if (!enabled) {
+      if (rainLayer) { map.removeLayer(rainLayer); rainLayer = null; }
+      return;
+    }
+    try {
+      const res    = await fetch('https://api.rainviewer.com/public/weather-maps.json');
+      const data   = await res.json();
+      const latest = data.radar.past[data.radar.past.length - 1];
+      const tileUrl = `${data.host}${latest.path}/256/{z}/{x}/{y}/2/1_1.png`;
+      rainLayer = L.tileLayer(tileUrl, {
+        opacity: 0.5,
+        attribution: '<a href="https://rainviewer.com">RainViewer</a>',
+      }).addTo(map);
+    } catch (err) {
+      console.error('RainViewer error:', err);
+    }
+  }
+
+  document.getElementById('rainToggle').addEventListener('change', function () {
+    toggleRainOverlay(this.checked);
+  });
+
+  // ── Open-Meteo: fetch historical rainfall when a popup opens ────────────────
+  map.on('popupopen', async (e) => {
+    const el = e.popup.getElement()?.querySelector('.rain-chart');
+    if (!el || el.dataset.loaded) return;
+    el.dataset.loaded = 'true';
+
+    const { lat, lng } = e.popup.getLatLng();
+    const daysBack = parseInt(document.getElementById('daysBack').value) || 30;
+
+    try {
+      const params = new URLSearchParams({
+        latitude:      lat,
+        longitude:     lng,
+        daily:         'precipitation_sum',
+        past_days:     daysBack,
+        forecast_days: 1,
+        timezone:      'America/Los_Angeles',
+      });
+      const res    = await fetch(`https://api.open-meteo.com/v1/forecast?${params}`);
+      const data   = await res.json();
+      const dates  = data.daily.time;
+      const precip = data.daily.precipitation_sum.map(v => v ?? 0);
+      const total  = precip.reduce((a, b) => a + b, 0);
+      const max    = Math.max(...precip, 1);
+
+      const bars = precip.map((mm, i) => {
+        const h   = Math.max(Math.round((mm / max) * 36), mm > 0 ? 2 : 0);
+        const tip = `${dates[i]}: ${mm.toFixed(1)} mm`;
+        return `<div title="${tip}" style="
+          flex:1;height:${h}px;
+          background:#5b9bd5;
+          align-self:flex-end;
+          border-radius:2px 2px 0 0;
+          min-width:3px;
+        "></div>`;
+      }).join('');
+
+      el.innerHTML = `
+        <div style="margin-bottom:4px;">
+          Past ${daysBack}d rainfall: <strong style="color:#a8d5a8">${total.toFixed(1)} mm</strong>
+        </div>
+        <div style="display:flex;gap:1px;align-items:flex-end;height:38px;background:#1a2a1a;padding:2px;border-radius:3px;">
+          ${bars}
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:0.65rem;color:#555;margin-top:2px;">
+          <span>${dates[0].slice(5)}</span><span>${dates[dates.length - 1].slice(5)}</span>
+        </div>
+      `;
+    } catch (err) {
+      el.textContent = 'Rainfall data unavailable.';
+    }
+  });
+
+  // ── Load results on startup ─────────────────────────────────────────────────
+  fetchSightings();
+</script>
+</body>
+</html>
